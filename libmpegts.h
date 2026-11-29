@@ -238,6 +238,7 @@ typedef struct
 #define DVB_SERVICE_TYPE_TELETEXT            0x03
 #define DVB_SERVICE_TYPE_ADVANCED_CODEC_SD   0x16
 #define DVB_SERVICE_TYPE_ADVANCED_CODEC_HD   0x19
+#define DVB_SERVICE_TYPE_HEVC                0x1F
 
 /* SDT Stream Information
  *
