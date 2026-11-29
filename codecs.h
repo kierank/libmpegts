@@ -99,7 +99,34 @@ const int nal_factor[] =
     [AVC_CAVLC_444_INTRA] = 4800,
 };
 
-/* Audio */
+/* HEVC: H.265 Table A.8 (general tier and level limits). MaxCPB in units of
+ * CpbVclFactor bits, MaxBR in units of BrVclFactor bit/s; 0 = no High tier */
+typedef struct
+{
+    int level_idc;
+    int max_cpb_main;
+    int max_cpb_high;
+    int max_br_main;
+    int max_br_high;
+} hevc_level_t;
+
+const hevc_level_t hevc_levels[] =
+{
+    {  30,    350,      0,    128,      0 },
+    {  60,   1500,      0,   1500,      0 },
+    {  63,   3000,      0,   3000,      0 },
+    {  90,   6000,      0,   6000,      0 },
+    {  93,  10000,      0,  10000,      0 },
+    { 120,  12000,  30000,  12000,  30000 },
+    { 123,  20000,  50000,  20000,  50000 },
+    { 150,  25000, 100000,  25000, 100000 },
+    { 153,  40000, 160000,  40000, 160000 },
+    { 156,  60000, 240000,  60000, 240000 },
+    { 180,  60000, 240000,  60000, 240000 },
+    { 183, 120000, 480000, 120000, 480000 },
+    { 186, 240000, 800000, 240000, 800000 },
+    { 0 }
+};
 typedef struct
 {
     int max_channels;

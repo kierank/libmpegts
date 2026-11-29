@@ -29,10 +29,11 @@
 #include "crc/crc.h"
 #include <math.h>
 
-static const int stream_type_table[30][2] =
+static const int stream_type_table[][2] =
 {
     { LIBMPEGTS_VIDEO_MPEG2, VIDEO_MPEG2 },
     { LIBMPEGTS_VIDEO_AVC,   VIDEO_AVC },
+    { LIBMPEGTS_VIDEO_HEVC,  VIDEO_HEVC },
     { LIBMPEGTS_VIDEO_DIRAC, 0xd1 },
     { LIBMPEGTS_AUDIO_MPEG1, AUDIO_MPEG1 },
     { LIBMPEGTS_AUDIO_MPEG2, AUDIO_MPEG2 },
@@ -134,6 +135,24 @@ static void write_avc_descriptor( bs_t *s, ts_int_program_t *program, ts_int_str
     bs_write( s, 1, 0 );    // AVC_24_hour_picture_flag
     bs_write( s, 1, !program->is_3dtv ); // Frame_Packing_SEI_not_present_flag
     bs_write( s, 5, 0x1f ); // reserved
+}
+
+/* H.222.0 2.6.95: the general profile_tier_level fields are copied as coded */
+static void write_hevc_descriptor( bs_t *s, ts_int_stream_t *stream )
+{
+    bs_write( s, 8, HEVC_VIDEO_DESCRIPTOR_TAG ); // descriptor_tag
+    bs_write( s, 8, 13 );                        // descriptor_length
+
+    // profile_space .. level_idc
+    for( int i = 0; i < 12; i++ )
+        bs_write( s, 8, stream->mpegvideo_ctx->hevc_ptl[i] );
+
+    bs_write1( s, 0 );      // temporal_layer_subset_flag
+    bs_write1( s, 0 );      // HEVC_still_present_flag
+    bs_write1( s, 0 );      // HEVC_24hr_picture_present_flag
+    bs_write1( s, 1 );      // sub_pic_hrd_params_not_present_flag
+    bs_write( s, 2, 0x3 );  // reserved
+    bs_write( s, 2, 0x3 );  // HDR_WCG_idc: no indication
 }
 
 static void write_data_stream_alignment_descriptor( bs_t *s )
@@ -690,6 +709,11 @@ static int write_pmt( ts_writer_t *w, ts_int_program_t *program )
              if( w->ts_type == TS_TYPE_BLU_RAY )
                  write_hdmv_video_registration_descriptor( &q, stream );
          }
+         else if( stream->stream_format == LIBMPEGTS_VIDEO_HEVC )
+         {
+             if( stream->mpegvideo_ctx )
+                 write_hevc_descriptor( &q, stream );
+         }
          else if( stream->stream_format == LIBMPEGTS_VIDEO_DIRAC )
              write_registration_descriptor( &q, REGISTRATION_DESCRIPTOR_TAG, 4, "BBCD" );
          else if( stream->stream_format == LIBMPEGTS_AUDIO_MPEG1 ||
@@ -1079,8 +1103,7 @@ static int write_pes( ts_writer_t *w, ts_int_program_t *program, ts_frame_t *in_
     bs_flush( &q );
     total_size = in_frame->size + (bs_pos( &q ) >> 3);
 
-    if( stream->stream_format == LIBMPEGTS_VIDEO_MPEG2 || stream->stream_format == LIBMPEGTS_VIDEO_AVC ||
-        stream->stream_format == LIBMPEGTS_VIDEO_DIRAC )
+    if( IS_VIDEO( stream ) )
         bs_write( &s, 16, 0 );          // PES_packet_length
     else if( total_size > 0xffff )
     {
@@ -1271,7 +1294,7 @@ int ts_setup_transport_stream( ts_writer_t *w, ts_main_t *params )
     {
         ts_stream_t *stream_in = &params->programs[0].streams[i];
 
-        if( stream_in->stream_format == LIBMPEGTS_VIDEO_MPEG2 || stream_in->stream_format == LIBMPEGTS_VIDEO_AVC )
+        if( IS_MPEGVIDEO( stream_in ) )
         {
             if( !video_stream )
                 video_stream = 1;
@@ -1582,6 +1605,137 @@ int ts_setup_mpegvideo_stream( ts_writer_t *w, int pid, int level, int profile, 
         stream->rx = bitrate;
         stream->rbx = bitrate;
     }
+
+    return 0;
+}
+
+/* H.265 Table A.9 / A.10 CpbVclFactor and CpbNalFactor (BrVclFactor and BrNalFactor
+ * are equal to them) of the profile the general_ptl bytes name. Profiles 1-3 by
+ * profile_idc; the format range, high throughput and screen content profiles by
+ * their max_*bit / max_*chroma constraint flags */
+static void hevc_cpb_factors( const uint8_t *ptl, int *vcl, int *nal )
+{
+    static const int factors[4][5][2] =
+    {
+        /*   8 bit        10 bit       12 bit       14 bit       16 bit */
+        { {  667,  733 }, {  833,  917 }, { 1000, 1100 }, { 1333, 1467 }, { 1333, 1467 } }, /* 4:0:0 */
+        { { 1000, 1100 }, { 1000, 1100 }, { 1500, 1650 }, { 1500, 1650 }, { 1500, 1650 } }, /* 4:2:0 */
+        { { 1667, 1833 }, { 1667, 1833 }, { 2000, 2200 }, { 2000, 2200 }, { 2000, 2200 } }, /* 4:2:2 */
+        { { 2000, 2200 }, { 2500, 2750 }, { 3000, 3300 }, { 3500, 3850 }, { 4000, 4400 } }, /* 4:4:4 */
+    };
+    int profile_idc = ptl[0] & 0x1f;
+    int depth, chroma;
+
+    if( profile_idc < 4 )
+    {
+        /* Main, Main 10, Main Still Picture (and an unset profile_idc) */
+        *vcl = 1000;
+        *nal = 1100;
+        return;
+    }
+
+    /* byte 5: progressive, interlaced, non_packed, frame_only, max_12bit, max_10bit,
+     * max_8bit, max_422chroma; byte 6: max_420chroma, max_monochrome, intra,
+     * one_picture_only, lower_bit_rate, max_14bit */
+    if( ptl[5] & 0x02 )      depth = 0;
+    else if( ptl[5] & 0x04 ) depth = 1;
+    else if( ptl[5] & 0x08 ) depth = 2;
+    else if( ptl[6] & 0x04 ) depth = 3;
+    else                     depth = 4;
+
+    if( ptl[6] & 0x40 )      chroma = 0;
+    else if( ptl[6] & 0x80 ) chroma = 1;
+    else if( ptl[5] & 0x01 ) chroma = 2;
+    else                     chroma = 3;
+
+    *vcl = factors[chroma][depth][0];
+    *nal = factors[chroma][depth][1];
+}
+
+int ts_setup_hevc_stream( ts_writer_t *w, int pid, const uint8_t *general_ptl, int vbv_maxrate, int vbv_bufsize, int frame_rate )
+{
+    const hevc_level_t *level = NULL;
+    int64_t max_cpb, max_br, cpb_size, bitrate, bs_mux, bs_oh;
+    int tier, vcl_factor, nal_factor_hevc;
+
+    ts_int_stream_t *stream = find_stream( w, pid );
+
+    if( !stream )
+    {
+        fprintf( stderr, "Invalid PID\n" );
+        return -1;
+    }
+
+    if( stream->stream_format != LIBMPEGTS_VIDEO_HEVC )
+    {
+        fprintf( stderr, "PID is not an HEVC video stream\n" );
+        return -1;
+    }
+
+    if( !general_ptl )
+    {
+        fprintf( stderr, "HEVC stream needs its profile_tier_level\n" );
+        return -1;
+    }
+
+    for( int i = 0; hevc_levels[i].level_idc != 0; i++ )
+        if( general_ptl[11] == hevc_levels[i].level_idc )
+        {
+            level = &hevc_levels[i];
+            break;
+        }
+
+    if( !level )
+    {
+        fprintf( stderr, "Invalid HEVC Level\n" );
+        return -1;
+    }
+
+    if( !stream->mpegvideo_ctx )
+    {
+        stream->mpegvideo_ctx = calloc( 1, sizeof(mpegvideo_stream_ctx_t) );
+        if( !stream->mpegvideo_ctx )
+        {
+            fprintf( stderr, "Malloc failed\n" );
+            return -1;
+        }
+    }
+
+    tier = (general_ptl[0] >> 5) & 1;
+    hevc_cpb_factors( general_ptl, &vcl_factor, &nal_factor_hevc );
+
+    stream->mpegvideo_ctx->level = general_ptl[11];
+    stream->mpegvideo_ctx->profile = general_ptl[0] & 0x1f;
+    stream->mpegvideo_ctx->frame_rate = frame_rate;
+    /* no DVB AU_information for HEVC here */
+    stream->mpegvideo_ctx->au_profile = -1;
+    stream->mpegvideo_ctx->au_level = -1;
+    memcpy( stream->mpegvideo_ctx->hevc_ptl, general_ptl, 12 );
+
+    /* H.222.0 2.17.2, in bits and bit/s: a level without a High tier limit takes
+     * its Main tier one */
+    max_cpb = (int64_t)nal_factor_hevc * (tier && level->max_cpb_high ? level->max_cpb_high : level->max_cpb_main);
+    max_br  = (int64_t)nal_factor_hevc * (tier && level->max_br_high  ? level->max_br_high  : level->max_br_main);
+
+    /* the NAL HRD's cpb_size and BitRate */
+    cpb_size = vbv_bufsize > 0 ? (int64_t)vbv_bufsize * nal_factor_hevc / vcl_factor : max_cpb;
+    bitrate  = vbv_maxrate > 0 ? (int64_t)vbv_maxrate * nal_factor_hevc / vcl_factor : max_br;
+    if( cpb_size > max_cpb )
+        cpb_size = max_cpb;
+
+    bs_mux = 0.004 * MAX( max_br, 2000000 );
+    bs_oh = MAX( max_br, 2000000 ) / 750;
+
+    /* the T-STD fields are int: the largest levels (6.2 High tier at 4:4:4 16 bit,
+     * 3.5 Gbit/s) saturate */
+#define HEVC_CLAMP(x) ( (int)MIN( (x), (int64_t)0x7fffffff ) )
+    stream->mb.buf_size = HEVC_CLAMP( bs_mux + bs_oh + max_cpb - cpb_size );
+    stream->eb.buf_size = HEVC_CLAMP( cpb_size );
+
+    stream->rx = HEVC_CLAMP( bitrate );
+    /* leak method: no HEVC_timing_and_HRD_descriptor is written */
+    stream->rbx = HEVC_CLAMP( max_br );
+#undef HEVC_CLAMP
 
     return 0;
 }
@@ -1931,11 +2085,12 @@ int ts_write_frames( ts_writer_t *w, ts_frame_t *frames, int num_frames, uint8_t
         }
 
         /* Codec specific parameters */
-        if( stream->stream_format == LIBMPEGTS_VIDEO_MPEG2 || stream->stream_format == LIBMPEGTS_VIDEO_AVC )
+        if( IS_MPEGVIDEO( stream ) )
         {
             if( !stream->mpegvideo_ctx )
             {
-               fprintf( stderr, "MPEG video stream needs additional information. Call ts_setup_mpegvideo_stream \n" );
+               fprintf( stderr, "MPEG video stream needs additional information. Call ts_setup_mpegvideo_stream "
+                                "or ts_setup_hevc_stream\n" );
                return -1;
             }
         }
@@ -1982,7 +2137,7 @@ int ts_write_frames( ts_writer_t *w, ts_frame_t *frames, int num_frames, uint8_t
     {
         stream = find_stream( w, frames[i].pid );
 
-        if( stream->stream_format == LIBMPEGTS_VIDEO_MPEG2 || stream->stream_format == LIBMPEGTS_VIDEO_AVC )
+        if( IS_MPEGVIDEO( stream ) )
             program->video_dts = frames[i].dts;
 
         new_pes[i] = calloc( 1, sizeof(ts_int_pes_t) );
