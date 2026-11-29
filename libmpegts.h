@@ -32,13 +32,14 @@
 
 /**** Version ****/
 #define LIBMPEGTS_API_VERSION_MAJOR 0
-#define LIBMPEGTS_API_VERSION_MINOR 3
+#define LIBMPEGTS_API_VERSION_MINOR 4
 
 /**** Stream Formats ****/
 /* Generic */
 #define LIBMPEGTS_VIDEO_MPEG2 1
 #define LIBMPEGTS_VIDEO_AVC   2
 #define LIBMPEGTS_VIDEO_DIRAC 3
+#define LIBMPEGTS_VIDEO_HEVC  4
 
 #define LIBMPEGTS_AUDIO_MPEG1 32
 #define LIBMPEGTS_AUDIO_MPEG2 33
@@ -237,6 +238,7 @@ typedef struct
 #define DVB_SERVICE_TYPE_TELETEXT            0x03
 #define DVB_SERVICE_TYPE_ADVANCED_CODEC_SD   0x16
 #define DVB_SERVICE_TYPE_ADVANCED_CODEC_HD   0x19
+#define DVB_SERVICE_TYPE_HEVC                0x1F
 
 /* SDT Stream Information
  *
@@ -370,6 +372,18 @@ void ts_update_transport_stream( ts_writer_t *w, ts_main_t *params );
  * This is owing to bugs/inconsistencies in the TS specification. This does not apply to Blu-Ray. */
 
 int ts_setup_mpegvideo_stream( ts_writer_t *w, int pid, int level, int profile, int vbv_maxrate, int vbv_bufsize, int frame_rate );
+
+/* Setup / Update HEVC Video
+ * Mandatory before writing any HEVC Video Stream (stream_type 0x24, single layer).
+ *
+ * general_ptl - the 12 bytes of the SPS/VPS profile_tier_level() general part, from
+ *               general_profile_space to general_level_idc inclusive (H.265 7.3.3). They are
+ *               copied into the HEVC video descriptor and give the tier, level and profile
+ *               (CpbNalFactor) of the T-STD (H.222.0 2.17.2).
+ * vbv_maxrate - maximum bitrate into the CPB in bits/s (VCL), 0 for the level maximum
+ * vbv_bufsize - CPB size in bits (VCL), 0 for the level maximum
+ * frame_rate  - not used in HEVC */
+int ts_setup_hevc_stream( ts_writer_t *w, int pid, const uint8_t *general_ptl, int vbv_maxrate, int vbv_bufsize, int frame_rate );
 
 /* Audio */
 #define LIBMPEGTS_MPEG2_AAC_MAIN_PROFILE 0

@@ -35,6 +35,7 @@
 /* Standardised Audio/Video stream_types */
 #define VIDEO_MPEG2       0x02
 #define VIDEO_AVC         0x1b
+#define VIDEO_HEVC        0x24
 
 #define AUDIO_MPEG1       0x03
 #define AUDIO_MPEG2       0x04
@@ -95,6 +96,7 @@
 #define MPEG2_AAC_AUDIO_DESCRIPTOR           0x2b
 #define SVC_EXTENSION_DESCRIPTOR_TAG         0x30
 #define MVC_EXTENSION_DESCRIPTOR_TAG         0x31
+#define HEVC_VIDEO_DESCRIPTOR_TAG            0x38
 #define USER_DEFINED_DESCRIPTOR_TAG          0xc4
 
 #define TB_SIZE       4096
@@ -106,7 +108,11 @@
 #define MIN(a,b) ( (a)<(b) ? (a) : (b) )
 #define MAX(a,b) ( (a)>(b) ? (a) : (b) )
 
-#define IS_VIDEO(x) ( x->stream_format == LIBMPEGTS_VIDEO_MPEG2 || x->stream_format == LIBMPEGTS_VIDEO_AVC || x->stream_format == LIBMPEGTS_VIDEO_DIRAC )
+#define IS_VIDEO(x) ( x->stream_format == LIBMPEGTS_VIDEO_MPEG2 || x->stream_format == LIBMPEGTS_VIDEO_AVC || \
+                      x->stream_format == LIBMPEGTS_VIDEO_HEVC || x->stream_format == LIBMPEGTS_VIDEO_DIRAC )
+/* video streams set up with ts_setup_mpegvideo_stream or ts_setup_hevc_stream */
+#define IS_MPEGVIDEO(x) ( (x)->stream_format == LIBMPEGTS_VIDEO_MPEG2 || (x)->stream_format == LIBMPEGTS_VIDEO_AVC || \
+                          (x)->stream_format == LIBMPEGTS_VIDEO_HEVC )
 
 /* Internal Program & Stream Structures */
 typedef struct
@@ -117,6 +123,9 @@ typedef struct
     /* bitstream profile/level codes for DVB AU_information, -1 if unknown */
     int au_profile;
     int au_level;
+    /* HEVC: general profile_tier_level, profile_space .. general_level_idc,
+     * copied into the HEVC video descriptor */
+    uint8_t hevc_ptl[12];
 } mpegvideo_stream_ctx_t;
 
 typedef struct
