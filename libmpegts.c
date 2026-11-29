@@ -1609,10 +1609,27 @@ int ts_setup_mpegvideo_stream( ts_writer_t *w, int pid, int level, int profile, 
     return 0;
 }
 
-/* H.265 Table A.9 / A.10 CpbVclFactor and CpbNalFactor (BrVclFactor and BrNalFactor
- * are equal to them) of the profile the general_ptl bytes name. Profiles 1-3 by
+/* H.265 Table A.9 / A.10 CpbVclFactor and CpbNalFactor of the profile the
+ * general_ptl bytes name (the bit rate factors add HbrFactor). Profiles 1-3 by
  * profile_idc; the format range, high throughput and screen content profiles by
  * their max_*bit / max_*chroma constraint flags */
+/* HbrFactor (H.265 A.4.2): BrVclFactor / BrNalFactor are CpbVclFactor / CpbNalFactor
+ * times this; the CPB limits are not scaled. 1 for Main, Main 10 and Main Still
+ * Picture; high throughput profiles 6, or 24 - 12 * general_lower_bit_rate_constraint_flag
+ * when intra; other profiles 2 - general_lower_bit_rate_constraint_flag */
+static int hevc_hbr_factor( const uint8_t *ptl )
+{
+    int profile_idc = ptl[0] & 0x1f;
+    int intra = !!(ptl[6] & 0x20);
+    int lbr = !!(ptl[6] & 0x08);
+
+    if( profile_idc < 4 )
+        return 1;
+    if( profile_idc == 5 )
+        return intra ? 24 - 12 * lbr : 6;
+    return 2 - lbr;
+}
+
 static void hevc_cpb_factors( const uint8_t *ptl, int *vcl, int *nal )
 {
     static const int factors[4][5][2] =
@@ -1715,7 +1732,9 @@ int ts_setup_hevc_stream( ts_writer_t *w, int pid, const uint8_t *general_ptl, i
     /* H.222.0 2.17.2, in bits and bit/s: a level without a High tier limit takes
      * its Main tier one */
     max_cpb = (int64_t)nal_factor_hevc * (tier && level->max_cpb_high ? level->max_cpb_high : level->max_cpb_main);
-    max_br  = (int64_t)nal_factor_hevc * (tier && level->max_br_high  ? level->max_br_high  : level->max_br_main);
+    /* BrNalFactor x MaxBR */
+    max_br  = (int64_t)nal_factor_hevc * hevc_hbr_factor( general_ptl ) *
+              (tier && level->max_br_high  ? level->max_br_high  : level->max_br_main);
 
     /* the NAL HRD's cpb_size and BitRate */
     cpb_size = vbv_bufsize > 0 ? (int64_t)vbv_bufsize * nal_factor_hevc / vcl_factor : max_cpb;
