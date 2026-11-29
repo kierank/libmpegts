@@ -2259,12 +2259,17 @@ int ts_write_frames( ts_writer_t *w, ts_frame_t *frames, int num_frames, uint8_t
 
     if( w->lowlatency )
     {
-        /* Find the latest arrival time in the batch of packets delivered */
+        /* Find the latest arrival time in the batch of packets delivered. A
+         * flush has no later call to send what the drip has not reached by
+         * then (the last frame's final partial packet): run it to the decode
+         * time, by which every byte must have arrived */
         for( int i = 0; i < w->num_buffered_frames; i++ )
         {
             stream = queued_pes[i]->stream;
             if( queued_pes[i]->final_arrival_time > pcr_stop )
                 pcr_stop = queued_pes[i]->final_arrival_time;
+            if( !num_frames && queued_pes[i]->dts * 300 > pcr_stop )
+                pcr_stop = queued_pes[i]->dts * 300;
         }
     }
     else
